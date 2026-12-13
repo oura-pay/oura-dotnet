@@ -4,7 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
-namespace Oura;
+namespace OuraPayment;
 
 public static class Webhooks
 {
@@ -23,8 +23,9 @@ public static class Webhooks
             return false;
         }
 
+        // t=<unix>,v1=<hex>[,v1=<hex>...]: one v1 per secret while a secret is being rotated.
         string? timestampStr = null;
-        string? presented = null;
+        var presented = new System.Collections.Generic.List<string>();
         foreach (var segment in signatureHeader.Split(','))
         {
             var idx = segment.IndexOf('=');
@@ -39,13 +40,13 @@ public static class Webhooks
             {
                 timestampStr = value;
             }
-            else if (key == "v1")
+            else if (key == "v1" && value.Length > 0)
             {
-                presented = value;
+                presented.Add(value);
             }
         }
 
-        if (string.IsNullOrEmpty(timestampStr) || string.IsNullOrEmpty(presented))
+        if (string.IsNullOrEmpty(timestampStr) || presented.Count == 0)
         {
             return false;
         }
@@ -61,10 +62,15 @@ public static class Webhooks
             return false;
         }
 
-        var expected = ComputeHmacHex(secret, $"{timestamp}.{payload}");
-        return CryptographicOperations.FixedTimeEquals(
-            Encoding.UTF8.GetBytes(expected),
-            Encoding.UTF8.GetBytes(presented));
+        var expected = Encoding.UTF8.GetBytes(ComputeHmacHex(secret, $"{timestamp}.{payload}"));
+        foreach (var signature in presented)
+        {
+            if (CryptographicOperations.FixedTimeEquals(expected, Encoding.UTF8.GetBytes(signature)))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     /// <summary>
@@ -81,7 +87,7 @@ public static class Webhooks
         return doc.RootElement.Clone();
     }
 
-    private static string ComputeHmacHex(string secret, string message)
+    internal static string ComputeHmacHex(string secret, string message)
     {
         using var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(secret));
         var hash = hmac.ComputeHash(Encoding.UTF8.GetBytes(message));

@@ -14,7 +14,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="../src/Oura/Oura.csproj" />
+    <ProjectReference Include="../src/OuraPayment/OuraPayment.csproj" />
   </ItemGroup>
 
 </Project>

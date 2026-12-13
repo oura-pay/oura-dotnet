@@ -8,12 +8,12 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace Oura;
+namespace OuraPayment;
 
-/// <summary>Server-side Oura client. Holds your secret key — never use in a browser.</summary>
+/// <summary>Server-side OuraPayment client. It holds your secret key: never use it in a browser or app.</summary>
 public class OuraClient
 {
-    private const string DefaultBaseUrl = "https://api.oura.com";
+    private const string DefaultBaseUrl = "https://api.ourapayment.com";
     private const string Version = "0.1.0";
 
     private readonly string _apiKey;
@@ -22,12 +22,16 @@ public class OuraClient
     private readonly HttpClient _http;
 
     public Payments Payments { get; }
+    public Refunds Refunds { get; }
+
+    /// <summary>Tests set this to 0 so retries don't wait.</summary>
+    internal static int BackoffUnitMs = 1000;
 
     public OuraClient(string apiKey, string? baseUrl = null, HttpClient? httpClient = null, int maxRetries = 2)
     {
         if (string.IsNullOrEmpty(apiKey))
         {
-            throw new OuraException("VALIDATION_ERROR", "An Oura API key is required", 0);
+            throw new OuraException("VALIDATION_ERROR", "An API key (sk_test_... or sk_live_...) is required", 0);
         }
 
         var resolved = (baseUrl ?? DefaultBaseUrl).TrimEnd('/');
@@ -43,10 +47,8 @@ public class OuraClient
         _maxRetries = maxRetries;
         _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
         Payments = new Payments(this);
+        Refunds = new Refunds(this);
     }
-
-    public Task<JsonElement> BalanceAsync(CancellationToken ct = default)
-        => RequestAsync(HttpMethod.Get, "/v1/merchants/me/balance", null, null, null, ct);
 
     internal async Task<JsonElement> RequestAsync(
         HttpMethod method,
@@ -59,13 +61,15 @@ public class OuraClient
         var url = _baseUrl + path + (string.IsNullOrEmpty(query) ? "" : "?" + query);
         string? payload = body is null ? null : JsonSerializer.Serialize(body);
 
+        // Retrying is safe only when the server can tell a retry from a new request.
+        var retryable = method == HttpMethod.Get || idempotencyKey is not null;
         OuraException? lastErr = null;
         for (var attempt = 0; attempt <= _maxRetries; attempt++)
         {
             using var request = new HttpRequestMessage(method, url);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-            request.Headers.UserAgent.ParseAdd($"oura-dotnet/{Version}");
+            request.Headers.UserAgent.ParseAdd($"ourapayment-dotnet/{Version}");
             if (payload is not null)
             {
                 request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
@@ -97,7 +101,7 @@ public class OuraClient
                     : null;
                 var err = ToError(status, text, requestId);
 
-                if ((response.StatusCode == HttpStatusCode.TooManyRequests || status >= 500) && attempt < _maxRetries)
+                if (retryable && (response.StatusCode == HttpStatusCode.TooManyRequests || status >= 500) && attempt < _maxRetries)
                 {
                     lastErr = err;
                     await Task.Delay(BackoffMs(attempt), ct).ConfigureAwait(false);
@@ -112,7 +116,7 @@ public class OuraClient
             catch (Exception e) when (e is not OperationCanceledException)
             {
                 lastErr = new OuraException("CONNECTION_ERROR", e.Message, 0);
-                if (attempt < _maxRetries)
+                if (retryable && attempt < _maxRetries)
                 {
                     await Task.Delay(BackoffMs(attempt), ct).ConfigureAwait(false);
                     continue;
@@ -133,7 +137,8 @@ public class OuraClient
             {
                 var code = error.TryGetProperty("code", out var c) ? c.GetString() ?? "INTERNAL" : "INTERNAL";
                 var message = error.TryGetProperty("message", out var m) ? m.GetString() ?? $"HTTP {status}" : $"HTTP {status}";
-                return new OuraException(code, message, status, null, requestId);
+                object? details = error.TryGetProperty("details", out var d) ? d.Clone() : null;
+                return new OuraException(code, message, status, details, requestId);
             }
         }
         catch (JsonException)
@@ -143,5 +148,5 @@ public class OuraClient
         return new OuraException("INTERNAL", $"HTTP {status}", status, null, requestId);
     }
 
-    private static int BackoffMs(int attempt) => (int)Math.Min(1000L * (1L << attempt), 4000L);
+    private static int BackoffMs(int attempt) => (int)Math.Min((long)BackoffUnitMs * (1L << attempt), 4L * BackoffUnitMs);
 }
