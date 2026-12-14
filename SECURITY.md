@@ -31,3 +31,7 @@ any of them is a security regression, not a feature.
 
 8. **Fail closed.** Unknown error shapes, malformed signatures, and network
    errors raise/return failure — never a silent success.
+
+## Reporting a vulnerability
+
+Email security@ourapayment.com. Please do not open a public issue for a security problem.

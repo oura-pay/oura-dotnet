@@ -1,6 +1,6 @@
 using System;
 
-namespace Oura;
+namespace OuraPayment;
 
 /// <summary>Raised for every non-2xx API response and transport failure.</summary>
 public class OuraException : Exception
